@@ -1,0 +1,16 @@
+.DS_Store
+.build/
+build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.dSYM/
+*.app/
+*.zip
+*.mobileprovision
+
+# Keep camera files and local previews out of repository history.
+*.[dD][nN][gG]
+*.[jJ][pP][gG]
+*.[hH][eE][iI][cC]
+*.[aA][rR][wW]
