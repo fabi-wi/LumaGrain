@@ -40,7 +40,28 @@ struct Checks {
             let scan = try lab.render(frame.preview(maxSide: 300), r, negative: negative)
             return scan.image.dataProvider!.data! as Data
         }
+        let probeCounts = [probe.sample.redCount, probe.sample.greenCount, probe.sample.blueCount]
+        for layer in 0..<3 {
+            let sites = probe.crystals.filter { Int($0.layer) == layer }
+            precondition(sites.count == probe.count)
+            precondition(sites.allSatisfy { $0.z >= Float(layer * 4) && $0.z <= Float(layer * 4 + 3) })
+            precondition(sites.filter { $0.active > 0 }.count == Int(probeCounts[layer]))
+        }
+        let projected = recipe.settings(2688, 4032, full: true)
+        precondition(projected.samples == 452)
+        let gate = frame.negativeInput(true)
+        precondition(gate.width * 2 == gate.height * 3)
         let first = try bytes(recipe)
+        var chemistry = recipe
+        chemistry.development = 0.7
+        let shorter = try bytes(chemistry)
+        precondition(shorter != first)
+        chemistry = recipe
+        chemistry.printEV = 0.65
+        let changedPrint = try bytes(chemistry)
+        let originalNegative = try bytes(recipe, negative: true)
+        let changedNegative = try bytes(chemistry, negative: true)
+        precondition(changedPrint != first && originalNegative == changedNegative)
         let second = try bytes(recipe)
         precondition(first == second)
         recipe.seed += 1
