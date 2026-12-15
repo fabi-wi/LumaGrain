@@ -1,4 +1,4 @@
-# LumaGrain
+# LumaGrain 2
 
 An offline film darkroom for macOS. Drop in a roll of DNGs from an external drive, adjust the first frame, then export a set of full-resolution scans. No subscription, account, telemetry or network dependency.
 
@@ -24,20 +24,23 @@ Run these commands from the project directory. If the compiler is missing, insta
 1. Start on the calibration chart or open an image with **⌘O**. Choose a stock and set the controls. Your current settings become the starting point for the next import.
 2. Drop one or more image files onto the window. Leave the source drive attached until the whole batch has finished exporting. The first frame develops automatically. Press **←** and **→** to switch frames. Only the current frame is decoded for editing.
 3. Tweak individual frames or choose **Apply settings to entire roll** to replace all frame settings. Double-click a slider label to reset that control. Use **⌘Z** or **⇧⌘Z** to undo or redo edits on the current frame. Edits live in memory until you open another roll or close the app.
-4. Press **B** for a draggable comparison, **N** for the dye negative or **M** for the grain microscope. Click in the image to inspect a cell. Pinch or use the zoom buttons to see detail. Switch **Preview** to **Full res** to judge fine grain before exporting.
-5. Choose **JPEG**, **16-bit PNG** or **16-bit TIFF**. **⌘E** exports the current positive scan. **⇧⌘E** processes the entire roll, one photo at a time, into a new subfolder. Cancelling keeps completed scans. Files that could not be decoded are reported at the end.
+4. Press **B** for a draggable comparison, **N** for the dye negative or **M** for the grain microscope. Click in the image to inspect a cell. Pinch or use the zoom buttons to see detail. Switch **Preview** to **Full res** to judge fine grain before exporting. The microscope projects the same sites used by the renderer. Drag to change the viewing angle, or click **Dye clouds** to see latent sites.
+5. **Original frame** retains the input dimensions. **35 mm · 3:2** centre-crops to a 3:2 gate and limits the long edge to 4032 pixels, before emulsion exposure. Portrait files stay vertical.
+6. Choose **JPEG**, **16-bit PNG** or **16-bit TIFF**. **⌘E** exports the current positive scan. **⇧⌘E** processes the entire roll, one photo at a time, into a new subfolder. Cancelling keeps completed scans. Files that could not be decoded are reported at the end.
 
 The app uses Apple Image I/O for standard photographs and Core Image's RAW decoder for supported camera files, including iPhone ProRAW DNG. RAW support varies by macOS version and camera. Decoding respects the source orientation. Scans use sRGB, and source EXIF or GPS metadata is not copied. The application does not upload photos. As with any local app, choosing a cloud-synced folder may invoke a separate sync service.
 
 ## How the emulsion works
 
-- Camera RAW is demosaiced by macOS. The renderer receives linear RGB, with the RAW decoder's boost and local tone mapping set to zero.
-- Bright regions feed a two-scale diffusion model. Three separable box passes per scale approximate Gaussian spread. Each stock returns a different mixture of light to the emulsion.
-- Each colour layer has a saturating response. The renderer evaluates 32 seeded Bernoulli development trials per grid cell and layer using bit-parallel comparisons. Neighbouring residuals are interpolated, with part of the fluctuation shared across layers. The microscope displays the underlying trial mask for the selected cell. Its diagram is schematic.
-- The scan converts simulated density to a positive, then applies the print controls. The negative view is a diagnostic and excludes print adjustments. The reduced preview approximates fine grain. Export always renders from the full source.
-- Metal and the multicore CPU fallback share the implementation in [Emulsion.h](Resources/Emulsion.h). Processing runs in strips to keep temporary memory usage down. The source and final frame still occupy memory. The decoder limits inputs to 180 megapixels.
+1. **Exposure.** Core Image decodes the RAW file with tone boost and local tone mapping disabled. For iPhone DNGs the app applies a baseline of +0.89 EV. Linear, extended-range previews preserve highlights. Two diffusion scales approximate the return of transmitted light through the film base.
+2. **Latent image.** A pixel subtends a patch of the film gate. The model samples three layers at 0–3, 4–7 and 8–11 µm. Each site has a random location, depth, speed class and optical weight. Its probability of activation comes from a two-hit Poisson model. A seeded hash makes renders repeatable.
+3. **Development.** The Develop control adjusts the time-dependent response. Active sites contribute to cyan, magenta and yellow dye density. Grain changes the gain on the fluctuation of the developed population. Size changes the number of sites per area. Diffusion controls the spatial spread of dye clouds, including across processing strips.
+4. **Negative and scan.** A cross-absorption matrix and base density determine light transmission. The scanner recovers density with a small flare floor. Scan changes the positive print without re-exposing the negative.
+5. **Sampling.** The default 3:2 colour scan at 2688 × 4032 uses 452 trials per pixel per layer, about 14.70 billion trials. The preview uses at most 84. Full output uses 12–4096 per layer per pixel depending on image dimensions and grain size. Silver uses a single channel. At zero grain the renderer uses an analytic mean.
 
-LumaGrain is an independent, statistical film simulation inspired by the idea demonstrated in AaronFilm. It does not model individual silver-halide crystals throughout a physical film volume or reproduce a proprietary stock. No source code, artwork, video frames or camera files from the reference app are included.
+Metal and the multicore CPU path share [Emulsion.h](Resources/Emulsion.h). Processing uses overlapping strips and does not retain billions of particles in memory. The microscope regenerates the selected pixel's sites. Its dots represent activation, before spatial diffusion. The decoder limits inputs to 180 megapixels.
+
+LumaGrain is an independent model inspired by the demonstration of AaronFilm. These are statistical site samples, not a measured reproduction of a particular emulsion. It does not trace individual photon paths through the volume or simulate the entire chemical bath. ProRAW may already include camera processing. No original app assets, test photographs or reference frames are included.
 
 ## Check the renderer
 
