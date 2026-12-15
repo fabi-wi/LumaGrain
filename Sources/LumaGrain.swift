@@ -5,7 +5,7 @@ import SwiftUI
 struct LumaGrainApp: App {
     @StateObject private var lab = Studio()
     var body: some Scene {
-        Window("LumaGrain", id: "darkroom") {
+        Window("LumaGrain 2", id: "darkroom") {
             Darkroom(lab: lab).frame(minWidth: 990, minHeight: 706)
                 .preferredColorScheme(.dark).tint(.gold)
                 .onAppear {
@@ -61,7 +61,7 @@ struct Darkroom: View {
             HStack(spacing: 14) {
                 Image(systemName: "camera.aperture").font(.system(size: 24, weight: .medium)).foregroundStyle(
                     Color.gold)
-                Text("LumaGrain").font(.system(size: 17, weight: .bold)).tracking(-0.6)
+                Text("LumaGrain 2").font(.system(size: 17, weight: .bold)).tracking(-0.6)
                 Divider().frame(height: 20).padding(.horizontal, 4)
                 Button(action: lab.choose) { Label("Open photos", systemImage: "folder") }.buttonStyle(
                     ActionStyle()
@@ -84,8 +84,10 @@ struct Darkroom: View {
                 }
                 Spacer(minLength: 8)
                 if let frame = lab.frame {
-                    Text(lab.isDemo ? "Calibration chart" : frame.name).font(.system(size: 13, weight: .medium))
-                        .lineLimit(1)
+                    Text(lab.isDemo ? "Calibration chart" : frame.name).font(
+                        .system(size: 13, weight: .medium)
+                    )
+                    .lineLimit(1)
                     if frame.raw { Text("RAW").font(.code).foregroundStyle(Color.gold) }
                     Text(frame.dimensions).font(.code).foregroundStyle(Color.muted)
                 }

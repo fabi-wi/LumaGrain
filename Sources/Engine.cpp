@@ -1,39 +1,56 @@
 #include "../Resources/Emulsion.h"
 #include <dispatch/dispatch.h>
 #include <cstring>
-static_assert(sizeof(LGSettings)==64, "Unexpected settings alignment");
-
-static void rows(void *data, size_t y);
-struct RenderJob { const float *input, *halo; uint16_t *output; LGSettings settings; };
-static void rows(void *data, size_t y) {
-    auto &job=*static_cast<RenderJob *>(data);
-    auto s=job.settings;
-    for (U x=0;x<s.width;x++) {
-        size_t i=y*s.width+x;
-        Pixel pix;
-        std::memcpy(&pix,job.input+i*4,sizeof(Pixel));
-        Print result=develop(pix,job.halo[i],x,U(y)+s.yOffset,s);
-        std::memcpy(job.output+i*4,&result,sizeof(Print));
-    }
-}
-void lgRender(const float *pixels, const float *halo, uint16_t *result, LGSettings s) {
-    RenderJob job={pixels,halo,result,s};
-    dispatch_apply_f(s.rows,DISPATCH_APPLY_AUTO,&job,rows);
-}
-LGSample lgInspect(const float *pixel, float halo, uint32_t x, uint32_t y, LGSettings s) {
-    Pixel pix;
-    std::memcpy(&pix,pixel,sizeof(Pixel));
-    auto p=expose(pix,halo,x,y,s);
-    U i=U(float(x)/s.pitch),j=U(float(y)/s.pitch);
-    U r=trials(cellSeed(i,j,0,s.seed),quantize(p.x));
-    U g=trials(cellSeed(i,j,1,s.seed),quantize(p.y));
-    U b=trials(cellSeed(i,j,2,s.seed),quantize(p.z));
-    return {p.x,p.y,p.z,r,s.stock==2?r:g,s.stock==2?r:b};
-}
-
 #include <algorithm>
 #include <vector>
+static_assert(sizeof(LGSettings)==80, "Unexpected settings alignment");
 
+struct RenderJob {
+    const float *input, *halo;
+    uint16_t *output;
+    LGSettings settings;
+    Pixel *grains;
+};
+static void exposeRow(void *data,size_t y) {
+    auto &j=*static_cast<RenderJob *>(data);
+    auto s=j.settings;
+    for(U x=0;x<s.width;x++) {
+        size_t i=y*s.width+x;
+        Pixel pix;
+        std::memcpy(&pix,j.input+i*4,sizeof(Pixel));
+        j.grains[i]=emulsion(pix,j.halo[i],x,U(y)+s.yOffset,s);
+    }
+}
+static void scanRow(void *data,size_t y) {
+    auto &j=*static_cast<RenderJob *>(data);
+    for(U x=0;x<j.settings.width;x++) {
+        Print result=scanPrint(j.grains,x,U(y),j.settings);
+        std::memcpy(j.output+(y*j.settings.width+x)*4,&result,sizeof(Print));
+    }
+}
+void lgRender(const float *pixels,const float *halo,uint16_t *result,LGSettings s) {
+    std::vector<Pixel> grains(s.rows*s.width);
+    RenderJob job={pixels,halo,result,s,grains.data()};
+    dispatch_apply_f(s.rows,DISPATCH_APPLY_AUTO,&job,exposeRow);
+    dispatch_apply_f(s.rows,DISPATCH_APPLY_AUTO,&job,scanRow);
+}
+LGSample lgInspect(const float *pixel,float halo,uint32_t x,uint32_t y,LGSettings s,LGCrystal *sites) {
+    Pixel pix;
+    std::memcpy(&pix,pixel,sizeof(Pixel));
+    auto p=incident(pix,halo,x,y,s);
+    U counts[3]={},masks[3]={};
+    for(U l=0;l<3;l++) {
+        auto bath=chemistry(p[l],s);
+        auto key=cellSeed(x,y,s.stock==2 ? 0 : l,s.seed);
+        for(U j=0;j<s.samples;j++) {
+            Site a=crystal(bath,key,j);
+            counts[l]+=a.on;
+            if(j<32) masks[l]|=(a.on<<j);
+            sites[l*s.samples+j]={a.x,a.y,4.f*float(l)+3.f*a.z,sqrt(a.weight),l,a.on};
+        }
+    }
+    return {p.x,p.y,p.z,masks[0],masks[1],masks[2],counts[0],counts[1],counts[2]};
+}
 namespace {
 struct BlurPass { float *a,*b; int length,lines,radius; };
 void boxTranspose(void *data, size_t line) {
@@ -62,8 +79,8 @@ void diffuse(float *plane,float *tmp,int w,int h,float sigma) {
 void lgBlur(float *light,int w,int h,float radius) {
     std::vector<float> broad(light,light+w*h),tmp(w*h);
     diffuse(light,tmp.data(),w,h,radius);
-    diffuse(broad.data(),tmp.data(),w,h,radius*4.5f);
-    for(int i=0;i<w*h;i++) light[i]=std::max(0.f,.69f*light[i]+.31f*broad[i]);
+    diffuse(broad.data(),tmp.data(),w,h,radius*5.2f);
+    for(int i=0;i<w*h;i++) light[i]=std::max(0.f,.46f*light[i]+.54f*broad[i]);
 }
 void lgUpsample(const float *light,int w,int h,float *strip,int width,int height,int yOffset,int rows) {
     for(int row=0;row<rows;row++) {

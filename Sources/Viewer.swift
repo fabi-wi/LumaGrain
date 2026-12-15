@@ -154,49 +154,65 @@ struct Viewer: View {
 
 struct Microscope: View {
     @ObservedObject var lab: Studio
-    @ViewState private var tilt = 0.40
+    @ViewState private var tilt = 0.30
+    @ViewState private var yaw = 0.18
+    @ViewState private var dye = true
     var body: some View {
-        HStack(spacing: 18) {
+        HStack(spacing: 17) {
             if let image = lab.result {
                 let w = min(34, image.width)
                 let h = min(34, image.height)
                 let x = max(0, min(image.width - w, Int(lab.point.x * CGFloat(image.width)) - w / 2))
                 let y = max(0, min(image.height - h, Int(lab.point.y * CGFloat(image.height)) - h / 2))
                 if let crop = image.cropping(to: CGRect(x: x, y: y, width: w, height: h)) {
-                    Image(decorative: crop, scale: 1).resizable().interpolation(.none).frame(
-                        width: 106, height: 106
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                    Image(decorative: crop, scale: 1).resizable().interpolation(.none)
+                        .frame(width: 108, height: 108).clipShape(RoundedRectangle(cornerRadius: 5))
                 }
             }
             if let item = lab.probe {
-                let masks = [item.sample.rMask, item.sample.gMask, item.sample.bMask]
-                let colors = [Color(red: 1, green: 0.34, blue: 0.26), Color.mint, Color.cyan]
+                let s = item.sample
+                let colors: [Color] = dye ? [.cyan, .pink, .yellow] : [.red, .mint, .blue]
+                let labels = dye ? ["C · 0–3", "M · 4–7", "Y · 8–11"] : ["R · 0–3", "G · 4–7", "B · 8–11"]
+                let counts = [s.redCount, s.greenCount, s.blueCount]
                 Canvas { context, size in
-                    for l in (0..<3).reversed() {
-                        let dy = CGFloat(2 - l) * 29 + 7
-                        for i in 0..<32 {
-                            let row = Double(i / 8)
-                            let col = Double(i % 8)
-                            let cx = 9 + (col + row * tilt) * (size.width - 20) / 10
-                            let cy = dy + row * 10
-                            let active = (masks[l] & (UInt32(1) << i)) != 0
-                            let r: CGFloat = active ? 4 : 2.4
-                            let rect = CGRect(x: cx - r, y: cy - r * 0.74, width: r * 2, height: r * 1.48)
-                            context.fill(
-                                Path(ellipseIn: rect), with: .color(colors[l].opacity(active ? 0.95 : 0.16)))
-                        }
+                    let a = Double.pi * tilt * 0.5
+                    let angle = Double.pi * yaw
+                    let cs = cos(angle)
+                    let sn = sin(angle)
+                    let width = min(170, size.width * 0.61)
+                    let height = size.height * 0.73
+                    for site in item.crystals where site.active > 0 || !dye {
+                        let x = Double(site.u) - 0.5
+                        let y = Double(site.v) - 0.5
+                        let depth = (Double(site.z) - 5.5) / 11
+                        let px = size.width * 0.5 + (x * cs - y * sn) * width
+                        let py = size.height * 0.5 + ((y * cs + x * sn) * sin(a) - depth * cos(a)) * height
+                        let r = Double(site.radius) * max(1.2, min(5.5, 38 / sqrt(Double(item.count))))
+                        let rect = CGRect(x: px - r, y: py - r * 0.69, width: r * 2, height: r * 1.38)
+                        let color = colors[Int(site.layer)]
+                        context.fill(
+                            Path(ellipseIn: rect), with: .color(color.opacity(site.active == 0 ? 0.12 : 0.82))
+                        )
                     }
-                }.frame(maxWidth: 245).frame(height: 106)
+                }.frame(height: 132).background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
                     .contentShape(Rectangle()).gesture(
-                        DragGesture().onChanged { v in tilt = max(0, min(1, v.location.x / 185)) })
-                VStack(alignment: .leading, spacing: 9) {
-                    Text("CELL  \(item.x), \(item.y)").font(.code).foregroundStyle(Color.muted)
+                        DragGesture(minimumDistance: 0).onChanged { v in
+                            tilt = min(1, max(0, v.location.y / 132))
+                            yaw = v.location.x / 175
+                        }
+                    ).help("Drag to rotate the three photosensitive layers")
+                VStack(alignment: .leading, spacing: 8) {
+                    Button {
+                        dye.toggle()
+                    } label: {
+                        Label(dye ? "Dye clouds" : "Silver sites", systemImage: "arrow.triangle.2.circlepath")
+                    }.buttonStyle(.plain).font(.system(size: 12, weight: .medium))
                     ForEach(0..<3, id: \.self) { i in
-                        Text(["R", "G", "B"][i] + "  \(masks[i].nonzeroBitCount) / 32").font(.code)
-                            .foregroundStyle(colors[i])
+                        Text(labels[i] + " µm   " + String(counts[i]) + "/" + String(item.count))
+                            .font(.code).foregroundStyle(colors[i])
                     }
-                }.frame(minWidth: 105, alignment: .leading)
+                    Text("CELL  \(item.x), \(item.y)").font(.code).foregroundStyle(Color.muted)
+                }.frame(minWidth: 155, alignment: .leading)
             } else {
                 ProgressView()
             }

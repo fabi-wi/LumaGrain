@@ -155,12 +155,15 @@ struct Controls: View {
                             .help("Change the random grain pattern")
                     }
                     VStack(spacing: 4) {
-                        Knob("Halation", $lab.recipe.halation, 0...2, 0.68)
+                        Knob("Halation", $lab.recipe.halation, 0...2, 0.85)
                         Knob("Radius", $lab.recipe.radius, 0.25...4, 1, "×")
-                        Knob("Grain", $lab.recipe.grain, 0...1.5, 0.47)
+                        Knob("Grain", $lab.recipe.grain, 0...1.5, 0.72)
                         Knob("Size", $lab.recipe.size, 0.3...5, 1, "×")
-                        Knob("Fade", $lab.recipe.fade, 0...0.65, 0.07)
-                        Knob("Vignette", $lab.recipe.vignette, 0...1, 0.23)
+                        Knob("Develop", $lab.recipe.development, 0.4...1.8, 1, "×")
+                        Knob("Diffusion", $lab.recipe.softness, 0...3, 1, "×")
+                        Knob("Scan", $lab.recipe.printEV, -2...2, 0, " EV")
+                        Knob("Fade", $lab.recipe.fade, 0...0.65, 0.025)
+                        Knob("Vignette", $lab.recipe.vignette, 0...1, 0.14)
                     }
                     if lab.roll.count > 1 {
                         Button("Apply settings to entire roll", action: lab.applyToRoll)
@@ -169,9 +172,14 @@ struct Controls: View {
                 }.padding(20)
             }
             Divider()
-            VStack(spacing: 14) {
+            VStack(spacing: 12) {
+                Picker("Gate", selection: $lab.recipe.gate35) {
+                    Text("Original frame").tag(false)
+                    Text("35 mm  ·  3:2").tag(true)
+                }.pickerStyle(.segmented).labelsHidden()
+                    .help("35 mm centre-crops to 3:2 and caps the scan at 4032 pixels on the long edge.")
                 HStack {
-                    Caption("Full size")
+                    Caption(lab.outputSize)
                     Spacer()
                     Picker("Format", selection: $lab.format) {
                         ForEach(Format.allCases) { fmt in Text(fmt.rawValue).tag(fmt) }

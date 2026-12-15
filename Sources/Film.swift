@@ -21,20 +21,31 @@ enum Stock: String, CaseIterable, Identifiable {
 
 struct Recipe: Equatable {
     var stock: Stock = .ember
+    var gate35 = false
     var exposure = 0.0, warmth = 0.0, contrast = 1.04, saturation = 1.0
-    var halation = 0.68, radius = 1.0, grain = 0.47, size = 1.0, fade = 0.07, vignette = 0.23
+    var halation = 0.85, radius = 1.0, grain = 0.72, size = 1.0, fade = 0.025, vignette = 0.14
+    var development = 1.0, softness = 1.0, printEV = 0.0
     var seed: UInt32 = 24701
-    func settings(_ width: Int, _ height: Int, negative: Bool = false) -> LGSettings {
-        let pitch = Double(max(width, height)) * size / 3200
-        let magnitude = grain * (stock == .silver ? 0.51 : 1) * min(1.0, max(0.39, pitch))
+
+    func settings(_ width: Int, _ height: Int, negative: Bool = false, full: Bool = false) -> LGSettings {
+        // Fit an uncropped field into a 36 × 24 mm gate.
+        let long = Double(max(width, height))
+        let pitch = min(36000 / long, 24000 / Double(min(width, height)))
+        let sites = 5.67 * pitch * pitch / (size * size)
+        let samples = full ? max(12, min(4096, sites.rounded())) : min(84, max(12, sites.rounded()))
+        let scale = min(1.5, max(0.20, long / 4032))
+        let spread = min(0.275, 0.060 * scale * scale * softness * size)
+        let amp = grain * (stock == .silver ? 0.42 : 1.0) * min(1.6, sqrt(size))
+        let magnitude = amp * 0.314 * sqrt(samples) * pow(scale, 0.67) * (1 + 2.4 * spread)
         return LGSettings(
             width: UInt32(width), rows: UInt32(height), yOffset: 0,
-            stock: stock == .ember ? 0 : stock == .cobalt ? 1 : 2,
-            seed: seed, negative: negative ? 1 : 0, exposure: Float(exp2(exposure)),
-            warmth: Float(warmth), contrast: Float(contrast), saturation: Float(saturation),
-            scatter: Float(halation * (stock == .silver ? 0.35 : 0.85)),
-            grain: Float(magnitude), pitch: Float(max(1.0, pitch)), fade: Float(fade),
-            vignette: Float(vignette), height: Float(height))
+            stock: stock == .ember ? 0 : stock == .cobalt ? 1 : 2, seed: seed, negative: negative ? 1 : 0,
+            exposure: Float(exp2(exposure)), warmth: Float(warmth), contrast: Float(contrast),
+            saturation: Float(saturation),
+            scatter: Float(halation * (stock == .silver ? 0.24 : 0.90)), grain: Float(magnitude),
+            pitch: Float(pitch),
+            fade: Float(fade), vignette: Float(vignette), height: Float(height), samples: UInt32(samples),
+            time: Float(development), diffusion: Float(spread), scanEV: Float(exp2(printEV)))
     }
 }
 
@@ -82,6 +93,11 @@ struct Frame {
             }
             filter.boostAmount = 0
             filter.localToneMapAmount = 0
+            // Offset for a linear iPhone DNG decoded with the usual tone boost disabled.
+            let exif = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+            if (exif?[kCGImagePropertyTIFFModel] as? String)?.contains("iPhone") == true {
+                filter.exposure += 0.89
+            }
             guard let rawImage = filter.outputImage,
                 rawImage.extent.width * rawImage.extent.height <= 180_000_000,
                 let decoded = CIContext().createCGImage(
@@ -110,11 +126,37 @@ struct Frame {
         raw = isRaw
     }
 
-    func preview(maxSide: Int) -> CGImage {
+    func negativeInput(_ gate: Bool) -> CGImage {
+        guard gate else { return image }
+        let landscape = width >= height
+        let unit = min(max(width, height) / 3, min(width, height) / 2)
+        guard unit >= 1 else { return image }
+        let w = landscape ? unit * 3 : unit * 2
+        let h = landscape ? unit * 2 : unit * 3
+        let rect = CGRect(x: (width - w) / 2, y: (height - h) / 2, width: w, height: h)
+        guard let crop = image.cropping(to: rect) else { return image }
+        return Self.resample(crop, maxSide: 4032)
+    }
+    func preview(maxSide: Int) -> CGImage { Self.resample(image, maxSide: maxSide) }
+    static func resample(_ image: CGImage, maxSide: Int) -> CGImage {
+        let width = image.width
+        let height = image.height
         let factor = min(1.0, Double(maxSide) / Double(max(width, height)))
         guard factor < 1 else { return image }
         let w = max(1, Int((Double(width) * factor).rounded()))
         let h = max(1, Int((Double(height) * factor).rounded()))
+        // A display-referred thumbnail would clip RAW highlights before diffusion.
+        let flags =
+            CGBitmapInfo.byteOrder16Little.rawValue | CGBitmapInfo.floatComponents.rawValue
+            | CGImageAlphaInfo.premultipliedLast.rawValue
+        if let ctx = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 16, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!, bitmapInfo: flags)
+        {
+            ctx.interpolationQuality = .high
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            if let preview = ctx.makeImage() { return preview }
+        }
         return (try? raster(image, width: w, height: h, bits: 16)) ?? image
     }
 }
@@ -138,6 +180,7 @@ final class Accelerator {
     let device: MTLDevice
     let queue: MTLCommandQueue
     let pipeline: MTLComputePipelineState
+    let scanner: MTLComputePipelineState
 
     init?(device: MTLDevice) {
         guard let path = Bundle.main.url(forResource: "Emulsion", withExtension: "h"),
@@ -148,6 +191,8 @@ final class Accelerator {
             let library = try device.makeLibrary(source: code, options: nil)
             guard let kernel = library.makeFunction(name: "film") else { return nil }
             pipeline = try device.makeComputePipelineState(function: kernel)
+            guard let scan = library.makeFunction(name: "scanFilm") else { return nil }
+            scanner = try device.makeComputePipelineState(function: scan)
             self.device = device
             self.queue = queue
         } catch {
@@ -164,7 +209,8 @@ final class Accelerator {
         let count = Int(s.rows) * Int(s.width)
         guard let a = device.makeBuffer(bytes: pixels, length: 16 * count, options: .storageModeShared),
             let b = device.makeBuffer(bytes: light, length: 4 * count, options: .storageModeShared),
-            let c = device.makeBuffer(length: 8 * count, options: .storageModeShared),
+            let c = device.makeBuffer(length: 16 * count, options: .storageModePrivate),
+            let d = device.makeBuffer(length: 8 * count, options: .storageModeShared),
             let command = queue.makeCommandBuffer(), let encoder = command.makeComputeCommandEncoder()
         else { return false }
         encoder.setComputePipelineState(pipeline)
@@ -177,16 +223,29 @@ final class Accelerator {
                 width: (Int(s.width) + lanes - 1) / lanes, height: (Int(s.rows) + rows - 1) / rows, depth: 1),
             threadsPerThreadgroup: MTLSize(width: lanes, height: rows, depth: 1))
         encoder.endEncoding()
+        guard let scan = command.makeComputeCommandEncoder() else { return false }
+        scan.setComputePipelineState(scanner)
+        scan.setBuffer(c, offset: 0, index: 0)
+        scan.setBuffer(d, offset: 0, index: 1)
+        scan.setBytes(&s, length: MemoryLayout<LGSettings>.stride, index: 2)
+        let n = scanner.threadExecutionWidth
+        let m = min(8, scanner.maxTotalThreadsPerThreadgroup / n)
+        scan.dispatchThreadgroups(
+            MTLSize(width: (Int(s.width) + n - 1) / n, height: (Int(s.rows) + m - 1) / m, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: n, height: m, depth: 1))
+        scan.endEncoding()
         command.commit()
         command.waitUntilCompleted()
         guard command.status == .completed else { return false }
-        memcpy(output, c.contents(), count * 8)
+        memcpy(output, d.contents(), count * 8)
         return true
     }
 }
 
 struct Inspection {
     let sample: LGSample
+    let crystals: [LGCrystal]
+    let count: Int
     let x: Int
     let y: Int
 }
@@ -232,14 +291,17 @@ final class Lab: @unchecked Sendable {
         try read(image, w, h, pixels)
         var light = [Float](repeating: 0, count: w * h)
         for i in 0..<w * h {
-            let peak = min(3, max(0, pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2]))
-            light[i] = min(3, max(0, peak * (0.82 + 0.19 * peak) - 0.55))
+            let peak = min(5, max(0, pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2]))
+            let energy = max(0, peak - 0.68)
+            light[i] = min(3, energy * (0.82 + 0.58 * energy))
         }
-        lgBlur(&light, Int32(w), Int32(h), Float(Double(max(w, h)) * recipe.radius * 0.0032))
+        lgBlur(&light, Int32(w), Int32(h), Float(Double(max(w, h)) * recipe.radius * 0.0125))
         return Glow(light: light, width: w, height: h)
     }
 
-    func inspect(_ image: CGImage, _ recipe: Recipe, at point: CGPoint) throws -> Inspection {
+    func inspect(_ image: CGImage, _ recipe: Recipe, at point: CGPoint, full: Bool = false) throws
+        -> Inspection
+    {
         let w = image.width
         let h = image.height
         let x = min(w - 1, max(0, Int(point.x * Double(w))))
@@ -252,23 +314,28 @@ final class Lab: @unchecked Sendable {
         try read(pixel, 1, 1, &pixels)
         let glow = try scatter(image, recipe)
         lgUpsample(glow.light, Int32(glow.width), Int32(glow.height), &light, Int32(w), Int32(h), Int32(y), 1)
-        return Inspection(
-            sample: lgInspect(pixels, light[x], UInt32(x), UInt32(y), recipe.settings(w, h)), x: x, y: y)
+        let settings = recipe.settings(w, h, full: full)
+        let n = Int(settings.samples)
+        var sites = [LGCrystal](repeating: LGCrystal(), count: n * 3)
+        let sample = lgInspect(pixels, light[x], UInt32(x), UInt32(y), settings, &sites)
+        return Inspection(sample: sample, crystals: sites, count: n, x: x, y: y)
     }
 
     func render(
-        _ image: CGImage, _ recipe: Recipe, negative: Bool = false,
+        _ image: CGImage, _ recipe: Recipe, negative: Bool = false, full: Bool = false,
         progress: (Double) -> Void = { _ in }
     ) throws -> Scan {
         let w = image.width
         let h = image.height
         guard w > 0, h > 0 else { throw FilmError.input }
-        let strip = min(h, max(16, min(512, 1_600_000 / w)))
-        var s = recipe.settings(w, h, negative: negative)
+        let strip = min(h, max(12, min(384, 950_000 / w)))
+        var s = recipe.settings(w, h, negative: negative, full: full)
         let glow = recipe.halation > 0 ? try scatter(image, recipe) : nil
-        let pixels = UnsafeMutablePointer<Float>.allocate(capacity: strip * w * 4)
-        let light = UnsafeMutablePointer<Float>.allocate(capacity: strip * w)
+        let pixels = UnsafeMutablePointer<Float>.allocate(capacity: (strip + 2) * w * 4)
+        let light = UnsafeMutablePointer<Float>.allocate(capacity: (strip + 2) * w)
+        let tile = UnsafeMutablePointer<UInt16>.allocate(capacity: (strip + 2) * w * 4)
         defer {
+            tile.deallocate()
             pixels.deallocate()
             light.deallocate()
         }
@@ -277,28 +344,34 @@ final class Lab: @unchecked Sendable {
         do {
             for row in stride(from: 0, to: h, by: strip) {
                 try Task.checkCancellation()
-                let rows = min(strip, h - row)
+                // Neighbouring strips share their outer row, so dye clouds
+                // cross strip boundaries without a visible seam.
+                let visible = min(strip, h - row)
+                let first = max(0, row - 1)
+                let rows = min(h, row + visible + 1) - first
                 s.rows = UInt32(rows)
-                s.yOffset = UInt32(row)
+                s.yOffset = UInt32(first)
                 let out = mem.advanced(by: row * w * 8).assumingMemoryBound(to: UInt16.self)
                 try autoreleasepool {
-                    guard let region = image.cropping(to: CGRect(x: 0, y: row, width: w, height: rows)) else {
+                    guard let region = image.cropping(to: CGRect(x: 0, y: first, width: w, height: rows))
+                    else {
                         throw FilmError.render
                     }
                     try read(region, w, rows, pixels)
                     if let glow {
                         lgUpsample(
                             glow.light, Int32(glow.width), Int32(glow.height), light, Int32(w), Int32(h),
-                            Int32(row), Int32(rows))
+                            Int32(first), Int32(rows))
                     } else {
                         memset(light, 0, w * rows * 4)
                     }
-                    if accelerator?.process(pixels, light, out, s) != true {
+                    if accelerator?.process(pixels, light, tile, s) != true {
                         allGPU = false
-                        lgRender(pixels, light, out, s)
+                        lgRender(pixels, light, tile, s)
                     }
                 }
-                progress(Double(row + rows) / Double(h))
+                memcpy(out, tile.advanced(by: (row - first) * w * 4), visible * w * 8)
+                progress(Double(row + visible) / Double(h))
             }
         } catch {
             free(mem)

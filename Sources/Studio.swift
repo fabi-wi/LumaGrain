@@ -69,7 +69,16 @@ final class Studio: ObservableObject {
     private var probeID = UUID()
 
     var busy: Bool { loading || progress != nil }
-    var source: CGImage? { fullPreview ? frame?.image : original }
+    @Published private var gateSource: CGImage?
+    @Published private var gatePreview: CGImage?
+    var source: CGImage? {
+        if recipe.gate35 { return fullPreview ? gateSource : gatePreview }
+        return fullPreview ? frame?.image : original
+    }
+    var outputSize: String {
+        if recipe.gate35, let scan = gateSource { return "\(scan.width) × \(scan.height)" }
+        return frame?.dimensions ?? "Full size"
+    }
     var canSave: Bool { frame != nil && !busy }
     var isDemo: Bool { currentURL == Bundle.main.url(forResource: "Calibration", withExtension: "png") }
     private func remember(_ old: Recipe) {
@@ -140,13 +149,15 @@ final class Studio: ObservableObject {
                 let frame = try Frame(data, name: url.lastPathComponent)
                 try Task.checkCancellation()
                 let preview = frame.preview(maxSide: 2000)
+                let gate = frame.negativeInput(true)
+                let proof = Frame.resample(gate, maxSide: 2000)
                 let tiny = frame.preview(maxSide: 242)
                 var looks = [Stock: CGImage]()
                 for stock in Stock.allCases {
                     try Task.checkCancellation()
                     looks[stock] = try Lab.shared.render(tiny, Recipe(stock: stock)).image
                 }
-                await self?.loaded(frame, preview, looks, url, id)
+                await self?.loaded(frame, preview, looks, url, id, gate, proof)
             } catch is CancellationError {} catch {
                 await self?.loadFailed(error.localizedDescription, id)
             }
@@ -159,11 +170,15 @@ final class Studio: ObservableObject {
         if let currentURL, let idx = roll.firstIndex(of: currentURL) { position = idx }
         if frame != nil { request() }
     }
-    private func loaded(_ frame: Frame, _ preview: CGImage, _ looks: [Stock: CGImage], _ url: URL, _ id: UUID)
-    {
+    private func loaded(
+        _ frame: Frame, _ preview: CGImage, _ looks: [Stock: CGImage], _ url: URL, _ id: UUID,
+        _ gate: CGImage, _ proof: CGImage
+    ) {
         guard id == loadID else { return }
         currentURL = url
         original = preview
+        gateSource = gate
+        gatePreview = proof
         result = nil
         self.frame = frame
         stocks = looks
@@ -190,7 +205,7 @@ final class Studio: ObservableObject {
             do {
                 try await Task.sleep(nanoseconds: full ? 230_000_000 : 45_000_000)
                 let start = Date()
-                let output = try Lab.shared.render(source, r, negative: negative)
+                let output = try Lab.shared.render(source, r, negative: negative, full: full)
                 let histogram = Self.histogram(output.image)
                 let elapsed = Int(Date().timeIntervalSince(start) * 1000)
                 try Task.checkCancellation()
@@ -223,7 +238,17 @@ final class Studio: ObservableObject {
         result = scan.image
         processing = false
         hist = histogram
-        status = "\(scan.engine)   ·   \(elapsed) ms"
+        let width = scan.image.width
+        let height = scan.image.height
+        let count =
+            Int(recipe.settings(width, height, full: fullPreview).samples) * width * height
+            * (recipe.stock == .silver ? 1 : 3)
+        let sites =
+            count >= 1_000_000_000
+            ? String(format: "%.2f B", Double(count) / 1e9) : String(format: "%.1f M", Double(count) / 1e6)
+        status =
+            "\(scan.engine)   ·   " + (recipe.grain == 0 ? "Mean response" : sites + " sites")
+            + "   ·   \(elapsed) ms"
         if mode == .probe { inspect() }
     }
     func inspect() {
@@ -233,10 +258,11 @@ final class Studio: ObservableObject {
         probeTask?.cancel()
         probeID = UUID()
         let id = probeID
+        let full = fullPreview
         probeTask = Task.detached(priority: .utility) { [weak self] in
             do {
                 try await Task.sleep(nanoseconds: 75_000_000)
-                let item = try Lab.shared.inspect(image, r, at: p)
+                let item = try Lab.shared.inspect(image, r, at: p, full: full)
                 try Task.checkCancellation()
                 await self?.showProbe(item, id)
             } catch {}
@@ -251,7 +277,7 @@ final class Studio: ObservableObject {
         let panel = NSSavePanel()
         let fmt = format
         let r = recipe
-        let stem = (frame.name as NSString).deletingPathExtension
+        let stem = (frame.name as NSString).deletingPathExtension + (r.gate35 ? "-35mm" : "")
         panel.allowedContentTypes = [fmt.type]
         panel.nameFieldStringValue =
             "\(stem)-\(r.stock.rawValue.replacingOccurrences(of:" ",with:"-")).\(fmt.ext)"
@@ -266,7 +292,7 @@ final class Studio: ObservableObject {
         lastFile = nil
         exportTask = Task.detached(priority: .userInitiated) { [weak self] in
             do {
-                let scan = try Lab.shared.render(frame.image, r) { value in
+                let scan = try Lab.shared.render(frame.negativeInput(r.gate35), r, full: true) { value in
                     Task { @MainActor [weak self] in
                         if self?.progress != nil { self?.progress = value * 0.92 }
                     }
@@ -316,7 +342,7 @@ final class Studio: ObservableObject {
                             let (url, r) = job
                             let frame = try Frame(
                                 Data(contentsOf: url, options: .mappedIfSafe), name: url.lastPathComponent)
-                            let scan = try Lab.shared.render(frame.image, r)
+                            let scan = try Lab.shared.render(frame.negativeInput(r.gate35), r, full: true)
                             let stem = String(url.deletingPathExtension().lastPathComponent.prefix(100))
                             let name = String(format: "%03d-", index + 1) + stem + "." + fmt.ext
                             try Task.checkCancellation()
